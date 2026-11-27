@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kampus Byte - Owner Kitchen Website</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    body { font-family: 'Plus Jakarta Sans', sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen flex flex-col">
+  <div id="toast-container" class="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
+  <main id="owner-root" class="flex-1"></main>
+
+  <footer class="bg-white border-t border-slate-200 py-4 px-6 mt-auto">
+    <div class="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <div>
+        <strong class="text-slate-800">Kampus Byte</strong>
+        <span>•</span>
+        <span id="owner-date-display">28 Nov 2026</span>
+        <span>•</span>
+        <span>Smart bytes for a smarter campus.</span>
+      </div>
+      <span id="sb-status-badge" class="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200">
+        Connecting Supabase...
+      </span>
+    </div>
+  </footer>
+
+  <!-- QR Scanner / Token Verification Modal -->
+  <div id="scanner-modal" class="fixed inset-0 bg-slate-900/75 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
+      <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">QR Token Scanner &amp; User Details</h3>
+          <p class="text-xs text-emerald-300">Scan QR to view student &amp; order details, then expire token</p>
+        </div>
+        <button type="button" data-action="close-scanner" class="p-1.5 rounded-lg hover:bg-white/10 text-slate-300">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div id="scanner-body" class="p-5 overflow-y-auto space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- Expired Token Detail Modal -->
+  <div id="expired-detail-modal" class="fixed inset-0 bg-slate-900/70 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">Expired Token Receipt</h3>
+          <p class="text-xs text-slate-300">Full student &amp; INR order details</p>
+        </div>
+        <button type="button" data-action="close-expired-modal" class="p-1.5 rounded-lg hover:bg-white/10 text-slate-300">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div id="expired-detail-body" class="p-5 space-y-3 text-xs"></div>
+    </div>
+  </div>
+
+  <script>
+    const OWNER_SESSION_KEY = 'kb_owner_canteen_session_v2';
+    const SUPABASE_URL = 'https://qxphdfqronwfaswjczto.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_Z8bUYwsnwPyWiTJLY7v1tw_pt9-FYmK';
+    const ROW_ID = 'main_state';
+    const STORAGE_KEY = 'kampus_byte_shared_v2';
+
+    const I18N = {
+      en: {
+        selectCanteenTitle: 'Select Your Canteen',
+        passwordPrompt: 'Enter Canteen Password to Unlock',
+        unlockBtn: 'Unlock Canteen',
+        activeOrders: 'Active Orders',
+        scanQrBtn: 'Scan QR & Expire',
+        expiredHistory: 'Expired Token History (Date-Wise)',
+        showAgain: 'Show Again',
+        contactUs: 'Contact Us',
+        logout: 'Lock Canteen',
+        markReady: 'Mark Ready',
+        readySent: 'Ready Sent',
+        noActive: 'No active orders for this canteen right now.'
+      },
+      hi: {
+        selectCanteenTitle: 'अपनी कैंटीन चुनें',
+        passwordPrompt: 'कैंटीन खोलने के लिए पासवर्ड डालें',
+        unlockBtn: 'कैंटीन अनलॉक करें',
+        activeOrders: 'एक्टिव ऑर्डर',
+        scanQrBtn: 'QR स्कैन करें और एक्सपायर करें',
+        expiredHistory: 'एक्सपायर टोकन हिस्ट्री (तारीख़ अनुसार)',
+        showAgain: 'दोबारा दिखाएं',
+        contactUs: 'संपर्क करें (Contact Us)',
+        logout: 'लॉक करें',
+        markReady: 'रेडी मार्क करें',
+        readySent: 'रेडी भेजा गया',
+        noActive: 'इस कैंटीन में अभी कोई एक्टिव ऑर्डर नहीं है।'
+      }
+    };
+
+    let sbClient = null;
+    try {
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+          auth: { persistSession: false, autoRefreshToken: false }
+        });
+      }
+    } catch (err) {
+      console.warn('Supabase client init warning:', err);
+    }
+
+    function getLogoSVG(size = 44) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0">
+        <circle cx="60" cy="60" r="56" fill="#FFFFFF" stroke="#EA580C" stroke-width="5"/>
+        <circle cx="60" cy="60" r="49" fill="none" stroke="#1E3A8A" stroke-width="3"/>
+        <rect x="34" y="34" width="52" height="30" rx="3" fill="#DC2626"/>
+        <rect x="44" y="27" width="32" height="37" rx="3" fill="#B91C1C"/>
+        <rect x="49" y="32" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="57" y="32" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="65" y="32" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="49" y="42" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="57" y="42" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="65" y="42" width="6" height="6" rx="1" fill="#DBEAFE"/>
+        <rect x="38" y="40" width="5" height="5" rx="1" fill="#FEF3C7"/>
+        <rect x="77" y="40" width="5" height="5" rx="1" fill="#FEF3C7"/>
+        <path d="M22 86C42 74 78 74 98 86" stroke="#EA580C" stroke-width="5" stroke-linecap="round"/>
+        <path d="M26 92C45 82 75 82 94 92" stroke="#1E3A8A" stroke-width="4" stroke-linecap="round"/>
+        <path d="M26 48H35V64L49 48H60L44 65L61 84H49L35 68V84H26V48Z" fill="#1E3A8A" stroke="#F97316" stroke-width="2"/>
+        <text x="58" y="74" fill="#1E3A8A" font-family="Arial, sans-serif" font-weight="900" font-size="14">ampus</text>
+        <text x="64" y="87" fill="#EA580C" font-family="Arial, sans-serif" font-weight="900" font-size="14">Byte</text>
+        <path d="M95 44V56M93 44V50M97 44V50" stroke="#1E3A8A" stroke-width="2" stroke-linecap="round"/>
+        <ellipse cx="102" cy="48" rx="2.5" ry="4" fill="#EA580C"/>
+        <path d="M102 52V56" stroke="#EA580C" stroke-width="2" stroke-linecap="round"/>
+      </svg>`;
+    }
+
+    const DEFAULT_STATE = {
+      websiteClosed: false,
+      shutdownMessage: 'Kampus Byte is currently closed by the Master Administrator.',
+      masterQrImage: '',
+      masterUpild: 'kampusbyte@upi',
+      canteens: ['Bawarchi', 'Central Cafeteria', 'Fruit E Junction'],
+      canteenPasswords: {
+        'Bawarchi': '1111',
+        'Central Cafeteria': '2222',
+        'Fruit E Junction': '3333'
+      },
+      canteenLanguages: {
+        'Bawarchi': 'en',
+        'Central Cafeteria': 'en',
+        'Fruit E Junction': 'en'
+      },
+      masterPin: '9999',
+      contacts: [
+        { id: 'c1', name: 'Adarsh Gupta', phone: '+99909 18519' },
+        { id: 'c2', name: 'Naitik Dubey', phone: '9302565698' }
+      ],
+      userFormFields: [
+        { key: 'name', label: 'Student Name', placeholder: 'Full name', enabled: true, required: true },
+        { key: 'mobile', label: 'Mobile Number', placeholder: '10-digit mobile number', enabled: true, required: true },
+        { key: 'course', label: 'Course / Branch', placeholder: 'e.g. B.Tech CSE', enabled: true, required: true }
+      ],
+      broadcastAds: [
+        {
+          id: 'ad1',
+          title: 'Campus Flash Treat!',
+          caption: 'Freshly made snacks & drinks ready at your campus canteens.',
+          imageUrl: '',
+          active: true,
+          createdAt: '2026-11-28'
+        }
+      ],
+      menu: [
+        { id: 'm1', canteen: 'Bawarchi', name: 'Paneer Tikka Roll', price: 85, category: 'Rolls & Wraps', available: true, veg: true },
+        { id: 'm2', canteen: 'Bawarchi', name: 'Hyderabadi Veg Biryani', price: 110, category: 'Meals', available: true, veg: true },
+        { id: 'm3', canteen: 'Bawarchi', name: 'Butter Chicken Bowl', price: 140, category: 'Meals', available: true, veg: false },
+        { id: 'm4', canteen: 'Bawarchi', name: 'Masala Chaas', price: 30, category: 'Beverages', available: true, veg: true },
+        { id: 'm5', canteen: 'Central Cafeteria', name: 'Double Cheese Grill Sandwich', price: 75, category: 'Snacks', available: true, veg: true },
+        { id: 'm6', canteen: 'Central Cafeteria', name: 'Cold Coffee with Ice Cream', price: 65, category: 'Beverages', available: true, veg: true },
+        { id: 'm7', canteen: 'Central Cafeteria', name: 'Peri Peri Fries', price: 60, category: 'Snacks', available: true, veg: true },
+        { id: 'm8', canteen: 'Central Cafeteria', name: 'Chole Bhature Combo', price: 90, category: 'Meals', available: true, veg: true },
+        { id: 'm9', canteen: 'Fruit E Junction', name: 'Fresh Mango Smoothie', price: 70, category: 'Shakes', available: true, veg: true },
+        { id: 'm10', canteen: 'Fruit E Junction', name: 'Watermelon Mint Cooler', price: 45, category: 'Fresh Juices', available: true, veg: true },
+        { id: 'm11', canteen: 'Fruit E Junction', name: 'Exotic Fruit Chaat Bowl', price: 65, category: 'Healthy Bowls', available: true, veg: true },
+        { id: 'm12', canteen: 'Fruit E Junction', name: 'Banana Protein Shake', price: 80, category: 'Shakes', available: true, veg: true }
+      ],
+      combos: [
+        { id: 'cb1', canteen: 'Bawarchi', title: 'Biryani + Chaas Power Combo', items: 'Hyderabadi Veg Biryani + Masala Chaas', price: 125, active: true },
+        { id: 'cb2', canteen: 'Central Cafeteria', title: 'Exam Night Study Pack', items: 'Double Cheese Grill Sandwich + Cold Coffee', price: 125, active: true },
+        { id: 'cb3', canteen: 'Fruit E Junction', title: 'Post-Gym Fresh Duo', items: 'Banana Protein Shake + Exotic Fruit Bowl', price: 130, active: true }
+      ],
+      specials: [
+        {
+          id: 'sp1',
+          canteen: 'Central Cafeteria',
+          badge: 'TODAY SPECIAL',
+          title: 'Loaded Cheese Maggi + Cold Coffee',
+          description: 'Freshly tossed masala cheese maggi served with chilled cafe frappe.',
+          price: 99,
+          active: true
+        }
+      ],
+      users: [
+        {
+          id: 'AA9876',
+          name: 'Aarav Sharma',
+          mobile: '9876543210',
+          course: 'B.Tech CSE (3rd Year)',
+          extra: {},
+          createdAt: '2026-11-20 10:15 AM'
+        }
+      ],
+      orders: [],
+      alerts: []
+    };
+
+    function formatRate(val) {
+      const num = Number(val);
+      if (isNaN(num) || !isFinite(num)) return '₹0.00';
+      return '₹' + num.toFixed(2);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function normalizeMobile(mob) {
+      return String(mob || '').replace(/\D/g, '').slice(-10);
+    }
+
+    // Duplicate registration guard: returns existing student ID if already registered
+    function findExistingStudent(state, candidate = {}) {
+      const users = Array.isArray(state.users) ? state.users : [];
+      const targetId = String(candidate.id || '').trim().toUpperCase();
+      const targetMobile = normalizeMobile(candidate.mobile);
+      const targetEmail = String(candidate.email || '').trim().toLowerCase();
+
+      return users.find(u => {
+        if (!u) return false;
+        if (targetId && String(u.id || '').trim().toUpperCase() === targetId) return true;
+        if (targetMobile && targetMobile.length >= 10 && normalizeMobile(u.mobile) === targetMobile) return true;
+        if (targetEmail && String(u.email || '').trim().toLowerCase() === targetEmail) return true;
+        return false;
+      }) || null;
+    }
+
+    function normalizeState(raw) {
+      const base = JSON.parse(JSON.stringify(DEFAULT_STATE));
+      if (!raw || typeof raw !== 'object' || Object.keys(raw).length === 0) return base;
+      const canteens = Array.isArray(raw.canteens) && raw.canteens.length ? raw.canteens : base.canteens;
+      const passwords = Object.assign({}, base.canteenPasswords, raw.canteenPasswords || {});
+      const langs = Object.assign({}, base.canteenLanguages, raw.canteenLanguages || {});
+      canteens.forEach((c, idx) => {
+        if (!passwords[c]) passwords[c] = String(1111 + idx * 1111);
+        if (!langs[c]) langs[c] = 'en';
+      });
+      return {
+        websiteClosed: Boolean(raw.websiteClosed ?? raw.isSiteClosed ?? false),
+        shutdownMessage: String(raw.shutdownMessage || base.shutdownMessage),
+        masterQrImage: String(raw.masterQrImage || raw.customQrImage || ''),
+        masterUpild: String(raw.masterUpild || base.masterUpild),
+        canteens,
+        canteenPasswords: passwords,
+        canteenLanguages: langs,
+        masterPin: raw.masterPin || base.masterPin,
+        contacts: Array.isArray(raw.contacts) ? raw.contacts : base.contacts,
+        userFormFields: Array.isArray(raw.userFormFields) && raw.userFormFields.length ? raw.userFormFields : base.userFormFields,
+        broadcastAds: Array.isArray(raw.broadcastAds) ? raw.broadcastAds : base.broadcastAds,
+        menu: Array.isArray(raw.menu) && raw.menu.length ? raw.menu : base.menu,
+        combos: Array.isArray(raw.combos) ? raw.combos : base.combos,
+        specials: Array.isArray(raw.specials) ? raw.specials : base.specials,
+        users: Array.isArray(raw.users) && raw.users.length ? raw.users : base.users,
+        orders: Array.isArray(raw.orders) ? raw.orders : [],
+        alerts: Array.isArray(raw.alerts) ? raw.alerts : []
+      };
+    }
+
+    function loadState() {
+      try {
+        const cached = localStorage.getItem(STORAGE_KEY);
+        if (cached) return normalizeState(JSON.parse(cached));
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(DEFAULT_STATE));
+    }
+
+    function setCloudIndicator(statusText, isLive) {
+      const el = document.getElementById('sb-status-badge');
+      if (!el) return;
+      el.textContent = statusText;
+      el.className = isLive
+        ? 'text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200'
+        : 'text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200';
+    }
+
+    async function saveState(nextState) {
+      const clean = normalizeState(nextState);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+      if (!sbClient) return;
+      try {
+        const { error } = await sbClient
+          .from('kb_store')
+          .upsert({ id: ROW_ID, data: clean, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+        if (error) {
+          setCloudIndicator('Local Cache (Run SQL Table)', false);
+        } else {
+          setCloudIndicator('Supabase Cloud Live', true);
+        }
+      } catch (e) {
+        setCloudIndicator('Offline Cache', false);
+      }
+    }
+
+    async function syncFromCloud(onUpdate) {
+      if (!sbClient) return;
+      try {
+        const { data, error } = await sbClient
+          .from('kb_store')
+          .select('data')
+          .eq('id', ROW_ID)
+          .maybeSingle();
+        if (error) {
+          setCloudIndicator('Local Cache (Run SQL Table)', false);
+          return;
+        }
+        if (!data) {
+          const current = loadState();
+          await sbClient.from('kb_store').upsert({ id: ROW_ID, data: current, updated_at: new Date().toISOString() });
+          setCloudIndicator('Supabase Cloud Live', true);
+          return;
+        }
+        const cloudState = normalizeState(data.data);
+        const prevRaw = localStorage.getItem(STORAGE_KEY) || '';
+        const nextRaw = JSON.stringify(cloudState);
+        setCloudIndicator('Supabase Cloud Live', true);
+        if (prevRaw !== nextRaw) {
+          localStorage.setItem(STORAGE_KEY, nextRaw);
+          if (typeof onUpdate === 'function') onUpdate(cloudState);
+        }
+      } catch (e) {
+        setCloudIndicator('Sync Reconnecting...', false);
+      }
+    }
+
+    function subscribeCloudRealtime(onUpdate) {
+      syncFromCloud(onUpdate);
+      setInterval(() => syncFromCloud(onUpdate), 2500);
+      if (!sbClient || typeof sbClient.channel !== 'function') return;
+      try {
+        sbClient
+          .channel('kb-store-realtime')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'kb_store', filter: `id=eq.${ROW_ID}` }, (payload) => {
+            if (payload && payload.new && payload.new.data) {
+              const cloudState = normalizeState(payload.new.data);
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(cloudState));
+              setCloudIndicator('Supabase Cloud Live', true);
+              if (typeof onUpdate === 'function') onUpdate(cloudState);
+            }
+          })
+          .subscribe();
+      } catch (e) {}
+    }
+
+    let ui = {
+      selectedCanteen: sessionStorage.getItem(OWNER_SESSION_KEY) || null,
+      pendingCanteen: null,
+      langOverride: null,
+      dateFilter: 'ALL',
+      cameraStream: null,
+      scanTimer: null,
+      scannedOrderMatch: null,
+      scanCanvas: null
+    };
+
+    function getLang(state) {
+      if (ui.langOverride) return ui.langOverride;
+      if (ui.selectedCanteen && state.canteenLanguages && state.canteenLanguages[ui.selectedCanteen]) {
+        return state.canteenLanguages[ui.selectedCanteen];
+      }
+      return 'en';
+    }
+
+    function t(state, key) {
+      const lang = getLang(state);
+      return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+    }
+
+    function showToast(msg, type = 'success') {
+      const box = document.getElementById('toast-container');
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs font-bold text-white ${type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'}`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    function refreshIcons() {
+      try { if (window.lucide) window.lucide.createIcons(); } catch (e) {}
+    }
+
+    function resolveOrderAndStudent(state, rawInput) {
+      let tokenCandidate = String(rawInput || '').trim();
+      let parsedPayload = null;
+      try {
+        const parsed = JSON.parse(tokenCandidate);
+        if (parsed && typeof parsed === 'object') {
+          parsedPayload = parsed;
+          if (parsed.token) tokenCandidate = String(parsed.token);
+          else if (parsed.orderId) tokenCandidate = String(parsed.orderId);
+        }
+      } catch (e) {}
+
+      const normalizedCode = tokenCandidate.replace(/^#/, '').trim().toUpperCase();
+      const orders = state.orders || [];
+      let order = orders.find(o =>
+        (String(o.token || '').toUpperCase() === normalizedCode || String(o.id || '').toUpperCase() === normalizedCode) &&
+        (!ui.selectedCanteen || o.canteen === ui.selectedCanteen)
+      );
+      if (!order && parsedPayload && parsedPayload.orderId) {
+        order = orders.find(o => o.id === parsedPayload.orderId);
+      }
+      if (!order) {
+        order = orders.find(o =>
+          String(o.token || '').toUpperCase() === normalizedCode || String(o.id || '').toUpperCase() === normalizedCode
+        );
+      }
+            if (!order) return null;
+      const student = (state.users || []).find(u => u.id === order.userId) || null;
+      return { order, student };
+    }
+
+    function renderMatchedUserCard(match) {
+      const box = document.getElementById('scanned-user-detail-box');
+      if (!box) return;
+      if (!match || !match.order) {
+        box.innerHTML = `
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold">
+            Scan a Token QR or enter a valid Token ID (e.g. KB-428) to view complete student &amp; order details.
+          </div>
+        `;
+        return;
+      }
+      const { order, student } = match;
+      const belongsToCanteen = !ui.selectedCanteen || order.canteen === ui.selectedCanteen;
+      box.innerHTML = `
+        <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-extrabold text-sm text-slate-900">Token: ${escapeHtml(order.token)}</span>
+            <span class="px-2.5 py-0.5 rounded-full font-bold ${belongsToCanteen ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">
+              ${belongsToCanteen ? escapeHtml(order.status) : 'Different Canteen (' + escapeHtml(order.canteen) + ')'}
+            </span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-1 border-t border-emerald-200/80">
+            <div><span class="text-slate-500">Student Name:</span> <strong class="text-slate-900">${escapeHtml(order.userName || student?.name || '-')}</strong></div>
+            <div><span class="text-slate-500">Student ID:</span> <strong class="text-slate-900">${escapeHtml(order.userId || '-')}</strong></div>
+            <div><span class="text-slate-500">Mobile:</span> <strong class="text-slate-900">${escapeHtml(order.userMobile || student?.mobile || '-')}</strong></div>
+            <div><span class="text-slate-500">Course:</span> <strong class="text-slate-900">${escapeHtml(student?.course || '-')}</strong></div>
+            <div><span class="text-slate-500">Canteen:</span> <strong class="text-slate-900">${escapeHtml(order.canteen || '-')}</strong></div>
+            <div><span class="text-slate-500">Total Paid:</span> <strong class="text-emerald-700">${formatRate(order.total)}</strong></div>
+          </div>
+          <div class="pt-1 border-t border-emerald-200/80">
+            <span class="text-slate-500 block mb-1">Items Ordered:</span>
+            <p class="font-semibold text-slate-800">${(order.items || []).map(i => `${escapeHtml(i.name)} x ${Number(i.qty || 1)} (${formatRate(Number(i.price || 0) * Number(i.qty || 1))})`).join(', ')}</p>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-slate-600 pt-1">
+            <span>Pickup: <strong>${escapeHtml(order.pickupSlot || 'ASAP')}</strong></span>
+            <span>Payment: <strong>${escapeHtml(order.paymentMethod || 'INR')}</strong></span>
+          </div>
+        </div>
+      `;
+    }
+
+    function stopScannerCamera() {
+      if (ui.scanTimer) {
+        clearInterval(ui.scanTimer);
+        ui.scanTimer = null;
+      }
+      if (ui.cameraStream) {
+        ui.cameraStream.getTracks().forEach(tr => tr.stop());
+        ui.cameraStream = null;
+      }
+    }
+
+    function handleDetectedQrValue(rawValue) {
+      const input = document.getElementById('qr-token-input');
+      if (input && input.value !== rawValue) {
+        input.value = rawValue;
+      }
+      const state = loadState();
+      const match = resolveOrderAndStudent(state, rawValue);
+      ui.scannedOrderMatch = match;
+      renderMatchedUserCard(match);
+      if (match && match.order) {
+        stopScannerCamera();
+        showToast(`QR Scanned: Token ${match.order.token} (${match.order.userName})`, 'success');
+      }
+    }
+
+    async function startCameraScanner() {
+      const video = document.getElementById('qr-video-preview');
+      if (!video) return;
+      stopScannerCamera();
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('Camera API not supported on this browser. Paste QR/Token below.', 'error');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        ui.cameraStream = stream;
+        video.srcObject = stream;
+        await video.play();
+        const hasNativeBarcode = typeof window.BarcodeDetector === 'function';
+        const detector = hasNativeBarcode ? new window.BarcodeDetector({ formats: ['qr_code'] }) : null;
+        if (!ui.scanCanvas) {
+          ui.scanCanvas = document.createElement('canvas');
+        }
+        const ctx = ui.scanCanvas.getContext('2d', { willReadFrequently: true });
+        ui.scanTimer = setInterval(async () => {
+          if (!video || video.readyState < 2) return;
+          try {
+            if (detector) {
+              const barcodes = await detector.detect(video);
+              if (barcodes && barcodes.length && barcodes[0].rawValue) {
+                handleDetectedQrValue(barcodes[0].rawValue);
+                return;
+              }
+            }
+            if (typeof window.jsQR === 'function' && ctx) {
+              ui.scanCanvas.width = video.videoWidth || 320;
+              ui.scanCanvas.height = video.videoHeight || 240;
+              ctx.drawImage(video, 0, 0, ui.scanCanvas.width, ui.scanCanvas.height);
+              const imgData = ctx.getImageData(0, 0, ui.scanCanvas.width, ui.scanCanvas.height);
+              const code = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+              if (code && code.data) {
+                handleDetectedQrValue(code.data);
+              }
+            }
+          } catch (scanErr) {}
+        }, 350);
+        showToast('Camera started. Point at student Token QR.', 'success');
+      } catch (err) {
+        showToast('Unable to access camera. Enter or paste Token/QR manually.', 'error');
+      }
+    }
+
+    async function expireOrderByToken(rawInput) {
+      const state = loadState();
+      const match = resolveOrderAndStudent(state, rawInput);
+      if (!match || !match.order) {
+        showToast('Matching token not found!', 'error');
+        return;
+      }
+      const order = match.order;
+      if (ui.selectedCanteen && order.canteen !== ui.selectedCanteen) {
+        showToast(`Token ${order.token} belongs to ${order.canteen}, not ${ui.selectedCanteen}.`, 'error');
+        return;
+      }
+      order.status = 'Completed';
+      order.expiredAt = new Date().toLocaleString('en-IN');
+      order.orderDate = order.orderDate || new Date().toISOString().slice(0, 10);
+      await saveState(state);
+      stopScannerCamera();
+      ui.scannedOrderMatch = null;
+      const modal = document.getElementById('scanner-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      showToast(`Verified ${order.userName} (${order.token}) Expired & moved to history.`, 'success');
+      render();
+    }
+
+    function openScannerModal(prefillToken = '') {
+      const state = loadState();
+      const modal = document.getElementById('scanner-modal');
+      const body = document.getElementById('scanner-body');
+      const initialMatch = prefillToken ? resolveOrderAndStudent(state, prefillToken) : null;
+      ui.scannedOrderMatch = initialMatch;
+      body.innerHTML = `
+        <div class="space-y-3">
+          <video id="qr-video-preview" class="w-full h-48 rounded-xl bg-slate-900 object-cover border border-slate-300" playsinline muted></video>
+          <div class="flex gap-2">
+            <button type="button" data-action="start-camera" class="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs">
+              Start Camera Scan
+            </button>
+            <button type="button" data-action="stop-camera" class="py-2 px-3 rounded-xl bg-slate-200 text-slate-800 font-bold text-xs">
+              Stop Camera
+            </button>
+          </div>
+          <form id="manual-qr-expire-form" class="space-y-2.5 pt-2 border-t border-slate-200">
+            <label class="block text-xs font-bold text-slate-700">Scanned QR Payload or Token Code (e.g. KB-428)</label>
+            <input type="text" id="qr-token-input" value="${escapeHtml(prefillToken)}" required placeholder="Scan QR or type Token e.g. KB-428" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold" />
+            <div id="scanned-user-detail-box"></div>
+            <button type="submit" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs">
+              Verify &amp; Expire Token
+            </button>
+          </form>
+        </div>
+      `;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      renderMatchedUserCard(initialMatch);
+      refreshIcons();
+    }
+
+    function openExpiredDetail(orderId) {
+      const state = loadState();
+      const order = (state.orders || []).find(o => o.id === orderId);
+      if (!order) return;
+      const student = (state.users || []).find(u => u.id === order.userId) || null;
+      const modal = document.getElementById('expired-detail-modal');
+      const body = document.getElementById('expired-detail-body');
+      body.innerHTML = `
+        <div class="space-y-2">
+          <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+            <span class="font-extrabold text-sm text-slate-900">Token: ${escapeHtml(order.token)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 font-bold">${escapeHtml(order.status)}</span>
+          </div>
+          <p><span class="text-slate-500">Student:</span> <strong>${escapeHtml(order.userName || student?.name || '-')}</strong> (${escapeHtml(order.userId || '-')})</p>
+          <p><span class="text-slate-500">Mobile:</span> <strong>${escapeHtml(order.userMobile || student?.mobile || '-')}</strong></p>
+          <p><span class="text-slate-500">Canteen:</span> <strong>${escapeHtml(order.canteen)}</strong></p>
+          <p><span class="text-slate-500">Items:</span> <strong>${(order.items || []).map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')}</strong></p>
+          <p><span class="text-slate-500">Total Amount:</span> <strong class="text-emerald-700">${formatRate(order.total)}</strong></p>
+          <p><span class="text-slate-500">Payment Method:</span> <strong>${escapeHtml(order.paymentMethod || 'INR')}</strong></p>
+          <p><span class="text-slate-500">Expired At:</span> <strong>${escapeHtml(order.expiredAt || order.createdAt || '-')}</strong></p>
+        </div>
+      `;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      refreshIcons();
+    }
+
+    function renderCanteenSelector(state) {
+      return `
+        <div class="max-w-4xl mx-auto px-4 py-8 space-y-6">
+          <div class="bg-white rounded-3xl p-6 shadow-md border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+              ${getLogoSVG(52)}
+              <div>
+                <h1 class="text-xl font-extrabold text-slate-900">Kampus Byte - Owner Kitchen Website</h1>
+                <p class="text-xs text-slate-500">Campus Byte Owner • Isolated canteen workspace • Password protected</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" data-action="set-lang" data-lang="en" class="px-3 py-1.5 rounded-lg text-xs font-bold ${getLang(state) === 'en' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">EN</button>
+              <button type="button" data-action="set-lang" data-lang="hi" class="px-3 py-1.5 rounded-lg text-xs font-bold ${getLang(state) === 'hi' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">हिन्दी</button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-3xl p-6 shadow-md border border-slate-200 space-y-4">
+            <h2 class="text-base font-extrabold text-slate-900">${escapeHtml(t(state, 'selectCanteenTitle'))}</h2>
+            <div class="grid sm:grid-cols-3 gap-3">
+              ${state.canteens.map(c => {
+                const selected = ui.pendingCanteen === c;
+                return `
+                  <button type="button" data-action="pick-canteen" data-canteen="${escapeHtml(c)}" class="p-4 rounded-2xl border text-left transition ${selected ? 'border-orange-600 bg-orange-50/60 ring-2 ring-orange-500/30' : 'border-slate-200 hover:border-slate-300 bg-white'}">
+                    <div class="font-extrabold text-sm text-slate-900">${escapeHtml(c)}</div>
+                    <div class="text-[11px] text-slate-500 mt-1">Private Kitchen Queue</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            ${ui.pendingCanteen ? `
+              <form id="canteen-unlock-form" class="pt-4 border-t border-slate-200 space-y-3 max-w-sm">
+                <label class="block text-xs font-bold text-slate-700">
+                  ${escapeHtml(ui.pendingCanteen)} - ${escapeHtml(t(state, 'passwordPrompt'))}
+                </label>
+                <input type="password" id="canteen-password-input" required autocomplete="off" placeholder="Enter canteen password" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500" />
+                <button type="submit" class="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs">
+                  ${escapeHtml(t(state, 'unlockBtn'))}
+                </button>
+              </form>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderKitchenDashboard(state) {
+      const canteen = ui.selectedCanteen;
+      const canteenOrders = (state.orders || []).filter(o => o.canteen === canteen);
+      const activeOrders = canteenOrders.filter(o => o.status !== 'Completed' && o.status !== 'Picked Up');
+      const expiredOrders = canteenOrders.filter(o => o.status === 'Completed' || o.status === 'Picked Up');
+      const filteredExpired = ui.dateFilter === 'ALL'
+        ? expiredOrders
+        : expiredOrders.filter(o => (o.orderDate || '') === ui.dateFilter);
+
+      return `
+        <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+          <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              ${getLogoSVG(40)}
+              <div>
+                <div class="flex items-center gap-2">
+                  <h1 class="font-extrabold text-base text-slate-900">${escapeHtml(canteen)}</h1>
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Unlocked</span>
+                </div>
+                <p class="text-[11px] text-slate-500">Campus Byte Owner • Isolated Kitchen Queue • Rates in INR (₹)</p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" data-action="open-scanner" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="scan-line" class="w-4 h-4"></i> ${escapeHtml(t(state, 'scanQrBtn'))}
+              </button>
+              <button type="button" data-action="set-lang" data-lang="en" class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${getLang(state) === 'en' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">EN</button>
+              <button type="button" data-action="set-lang" data-lang="hi" class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${getLang(state) === 'hi' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">हिन्दी</button>
+              <button type="button" data-action="lock-canteen" class="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1">
+                <i data-lucide="lock" class="w-3.5 h-3.5"></i> ${escapeHtml(t(state, 'logout'))}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+          <!-- Active Orders -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-extrabold uppercase tracking-wider text-slate-700">${escapeHtml(t(state, 'activeOrders'))} (${activeOrders.length})</h2>
+            </div>
+            ${activeOrders.length ? `
+              <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                ${activeOrders.map(o => {
+                  const isReady = o.status === 'Ready';
+                  return `
+                    <div class="bg-white rounded-2xl border ${isReady ? 'border-emerald-400 ring-2 ring-emerald-500/20' : 'border-slate-200'} p-4 shadow-sm space-y-3">
+                      <div class="flex items-center justify-between">
+                        <span class="font-extrabold text-base text-slate-900">${escapeHtml(o.token)}</span>
+                        <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${isReady ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${escapeHtml(o.status)}</span>
+                      </div>
+                      <div class="text-xs space-y-1">
+                        <p class="font-bold text-slate-800">${escapeHtml(o.userName)} <span class="text-slate-400 font-normal">(${escapeHtml(o.userId)})</span></p>
+                        <p class="text-slate-600">${(o.items || []).map(i => `${escapeHtml(i.name)} x${Number(i.qty || 1)}`).join(', ')}</p>
+                        <p class="font-extrabold text-orange-600 text-sm">${formatRate(o.total)}</p>
+                        <p class="text-[11px] text-slate-500">Pickup: ${escapeHtml(o.pickupSlot || 'ASAP')} • ${escapeHtml(o.paymentMethod || 'INR')}</p>
+                      </div>
+                      <div class="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+                        <button type="button" data-action="mark-ready" data-order-id="${escapeHtml(o.id)}" ${isReady ? 'disabled' : ''} class="py-2 px-3 rounded-xl text-xs font-bold ${isReady ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-900 hover:bg-slate-800 text-white'}">
+                          ${isReady ? escapeHtml(t(state, 'readySent')) : escapeHtml(t(state, 'markReady'))}
+                        </button>
+                        <button type="button" data-action="open-scanner" data-token="${escapeHtml(o.token)}" class="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                          Scan &amp; Expire
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `
+              <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
+                ${escapeHtml(t(state, 'noActive'))}
+              </div>
+            `}
+          </div>
+
+          <!-- Expired Token History -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-sm font-extrabold text-slate-900">${escapeHtml(t(state, 'expiredHistory'))} (${filteredExpired.length})</h2>
+              <input type="date" id="expired-date-filter" value="${ui.dateFilter === 'ALL' ? '' : escapeHtml(ui.dateFilter)}" class="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold" />
+            </div>
+                     ${filteredExpired.length ? `
+              <div class="divide-y divide-slate-100">
+                ${filteredExpired.map(o => `
+                  <div class="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span class="font-extrabold text-slate-900">${escapeHtml(o.token)}</span>
+                      <span class="text-slate-500">• ${escapeHtml(o.userName)} • ${formatRate(o.total)}</span>
+                      <span class="block text-[11px] text-slate-400">${escapeHtml(o.expiredAt || o.createdAt || '')}</span>
+                    </div>
+                    <button type="button" data-action="view-expired" data-order-id="${escapeHtml(o.id)}" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">
+                      ${escapeHtml(t(state, 'showAgain'))}
+                    </button>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<p class="text-xs text-slate-500 py-4 text-center">No expired tokens for this filter.</p>`}
+          </div>
+
+          <!-- Support Contacts -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">${escapeHtml(t(state, 'contactUs'))}</h3>
+            <div class="flex flex-wrap gap-4 text-xs">
+              ${(state.contacts || []).map(c => `
+                <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+                  <strong class="text-slate-900">${escapeHtml(c.name)}</strong>: <span class="text-slate-600">${escapeHtml(c.phone)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const state = loadState();
+      const dateEl = document.getElementById('owner-date-display');
+      if (dateEl) {
+        dateEl.textContent = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      }
+      if (ui.selectedCanteen && !state.canteens.includes(ui.selectedCanteen)) {
+        ui.selectedCanteen = null;
+        sessionStorage.removeItem(OWNER_SESSION_KEY);
+      }
+      const root = document.getElementById('owner-root');
+      root.innerHTML = ui.selectedCanteen ? renderKitchenDashboard(state) : renderCanteenSelector(state);
+      refreshIcons();
+    }
+
+    document.addEventListener('click', async (e) => {
+      const target = e.target.closest('[data-action]');
+      if (!target) return;
+      const action = target.dataset.action;
+
+      if (action === 'set-lang') {
+        ui.langOverride = target.dataset.lang;
+        render();
+      } else if (action === 'pick-canteen') {
+        ui.pendingCanteen = target.dataset.canteen;
+        render();
+        setTimeout(() => {
+          const inp = document.getElementById('canteen-password-input');
+          if (inp) inp.focus();
+        }, 40);
+      } else if (action === 'lock-canteen') {
+        stopScannerCamera();
+        ui.selectedCanteen = null;
+        ui.pendingCanteen = null;
+        sessionStorage.removeItem
+            sessionStorage.removeItem(OWNER_SESSION_KEY);
+        render();
+      } else if (action === 'mark-ready') {
+        const state = loadState();
+        const order = (state.orders || []).find(o => o.id === target.dataset.orderId && o.canteen === ui.selectedCanteen);
+        if (order) {
+          order.status = 'Ready';
+          await saveState(state);
+          showToast(`Token ${order.token} marked Ready!`, 'success');
+          render();
+        }
+      } else if (action === 'open-scanner') {
+        openScannerModal(target.dataset.token || '');
+      } else if (action === 'close-scanner') {
+        stopScannerCamera();
+        ui.scannedOrderMatch = null;
+        const modal = document.getElementById('scanner-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      } else if (action === 'start-camera') {
+        await startCameraScanner();
+      } else if (action === 'stop-camera') {
+        stopScannerCamera();
+        showToast('Camera stopped.', 'success');
+      } else if (action === 'view-expired') {
+        openExpiredDetail(target.dataset.orderId);
+      } else if (action === 'close-expired-modal') {
+        const modal = document.getElementById('expired-detail-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+    });
+
+    document.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'qr-token-input') {
+        const state = loadState();
+        const match = resolveOrderAndStudent(state, e.target.value);
+        ui.scannedOrderMatch = match;
+        renderMatchedUserCard(match);
+      }
+    });
+
+    document.addEventListener('change', (e) => {
+      if (e.target && e.target.id === 'expired-date-filter') {
+        ui.dateFilter = e.target.value || 'ALL';
+        render();
+      }
+    });
+
+    document.addEventListener('submit', async (e) => {
+      if (e.target && e.target.id === 'canteen-unlock-form') {
+        e.preventDefault();
+        const state = loadState();
+        const canteen = ui.pendingCanteen;
+        const enteredPass = String(document.getElementById('canteen-password-input').value || '').trim();
+        const expectedPass = String((state.canteenPasswords && state.canteenPasswords[canteen]) || '');
+        if (!expectedPass || enteredPass !== expectedPass) {
+          showToast('Incorrect password for ' + canteen, 'error');
+          return;
+        }
+        ui.selectedCanteen = canteen;
+        ui.pendingCanteen = null;
+        sessionStorage.setItem(OWNER_SESSION_KEY, canteen);
+        render();
+        showToast(`${canteen} unlocked securely.`, 'success');
+      } else if (e.target && e.target.id === 'manual-qr-expire-form') {
+        e.preventDefault();
+        const rawVal = document.getElementById('qr-token-input').value;
+        await expireOrderByToken(rawVal);
+        render();
+      }
+    });
+
+    render();
+    subscribeCloudRealtime(() => {
+      render();
+    });
+  </script>
+</body>
+</html>
